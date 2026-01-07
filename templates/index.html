@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NFA 转换与化简系统</title>
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- Bootstrap Icons -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css">
+
+    <style>
+        body { background-color: #f4f6f9; font-family: 'Segoe UI', Roboto, sans-serif; padding-bottom: 60px; }
+        .card { border: none; box-shadow: 0 4px 12px rgba(0,0,0,0.05); border-radius: 10px; margin-bottom: 20px; }
+        .card-header { background: #fff; border-bottom: 1px solid #eee; font-weight: 600; padding: 15px 20px; }
+
+        /* 绘图容器样式 */
+        .graph-wrapper {
+            height: 400px;
+            background-color: #fff;
+            border-radius: 0 0 10px 10px;
+            overflow: hidden;
+            border-top: 1px solid #eee;
+            position: relative;
+        }
+        .graph-container { width: 100%; height: 100%; }
+        .graph-container svg {
+            width: 100% !important;
+            height: 100% !important;
+            display: block;
+        }
+
+        .transition-row { animation: fadeIn 0.3s; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: translateY(0); } }
+
+        #loadingOverlay {
+            position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(255,255,255,0.9); z-index: 9999;
+            display: none; justify-content: center; align-items: center; flex-direction: column;
+        }
+
+        /* 日志样式 */
+        .log-step { border-left: 3px solid #198754; padding-left: 15px; margin-bottom: 20px; }
+        .log-group { background-color: #e9ecef; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-weight: bold; }
+        .log-detail { font-size: 0.9rem; color: #666; margin-top: 5px; background: #f8f9fa; padding: 8px; border-radius: 5px; border: 1px dashed #dee2e6; }
+
+        /* 模拟器样式 */
+        .sim-char { display: inline-block; padding: 2px 5px; margin: 0 1px; border-radius: 3px; border: 1px solid #ddd; }
+        .sim-char.active { background-color: #ffc107; border-color: #ffc107; font-weight: bold; }
+        .sim-char.error { background-color: #dc3545; color: white; }
+    </style>
+</head>
+<body>
+
+<!-- 加载遮罩层 -->
+<div id="loadingOverlay">
+    <div class="spinner-border text-primary" role="status"></div>
+    <div class="mt-2 text-secondary">正在处理算法与布局...</div>
+</div>
+
+<!-- 导航栏 -->
+<nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4">
+    <div class="container">
+        <a class="navbar-brand" href="#"><i class="bi bi-diagram-3 me-2"></i>NFA 自动机工具</a>
+    </div>
+</nav>
+
+<div class="container">
+    <div class="row">
+        <!-- 左侧：输入区域 -->
+        <div class="col-lg-5">
+            <div class="card h-100">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <span><i class="bi bi-pencil-square me-2"></i>定义 NFA</span>
+                    <div class="dropdown">
+                        <button class="btn btn-sm btn-outline-primary dropdown-toggle" type="button" data-bs-toggle="dropdown">
+                            <i class="bi bi-box-seam"></i> 加载词法分析预设
+                        </button>
+                        <ul class="dropdown-menu">
+                            <li><a class="dropdown-item" href="#" onclick="loadPreset('identifier')">C语言标识符 (Identifier)</a></li>
+                            <li><a class="dropdown-item" href="#" onclick="loadPreset('unsigned')">无符号整数 (Constant)</a></li>
+                            <li><a class="dropdown-item" href="#" onclick="loadPreset('operator')">运算符 (Operator)</a></li>
+                        </ul>
+                    </div>
+                </div>
+                <div class="card-body">
+                    <ul class="nav nav-pills mb-3" id="inputTabs" role="tablist">
+                        <li class="nav-item"><button class="nav-link active btn-sm" id="wizard-tab" data-bs-toggle="tab" data-bs-target="#wizard-mode" type="button">表单向导</button></li>
+                        <li class="nav-item"><button class="nav-link btn-sm" id="json-tab" data-bs-toggle="tab" data-bs-target="#json-mode" type="button">JSON 代码</button></li>
+                    </ul>
+                    <div class="tab-content">
+                        <!-- 模式1：表单向导 -->
+                        <div class="tab-pane fade show active" id="wizard-mode">
+                            <form id="nfaForm">
+                                <div class="mb-3"><label class="form-label">状态集</label><input type="text" class="form-control" id="inputStates" value="q0, q1, q2"></div>
+                                <div class="mb-3"><label class="form-label">字母表</label><input type="text" class="form-control" id="inputAlphabet" value="a, b"></div>
+                                <div class="row mb-3">
+                                    <div class="col-6"><label class="form-label">开始状态</label><input type="text" class="form-control" id="inputStart" value="q0"></div>
+                                    <div class="col-6"><label class="form-label">终止状态</label><input type="text" class="form-control" id="inputAccept" value="q2"></div>
+                                </div>
+                                <label class="form-label d-flex justify-content-between">状态转换边 <button type="button" class="btn btn-sm btn-outline-success" onclick="addTransitionRow()"><i class="bi bi-plus"></i> 添加</button></label>
+                                <div style="max-height: 200px; overflow-y: auto; border: 1px solid #eee; padding: 5px; border-radius: 5px;">
+                                    <table class="table table-sm table-borderless mb-0">
+                                        <thead><tr class="text-muted" style="font-size: 0.85rem;"><th>From</th><th>Input</th><th>To</th><th></th></tr></thead>
+                                        <tbody id="transitionBody"></tbody>
+                                    </table>
+                                </div>
+                                <div class="form-text text-muted mb-3">输入为空表示 ε (epsilon)。</div>
+                            </form>
+                        </div>
+                        <!-- 模式2：JSON代码 -->
+                        <div class="tab-pane fade" id="json-mode">
+                            <textarea id="jsonInput" class="form-control font-monospace" rows="15" style="font-size: 0.9rem; background:#f8f9fa;"></textarea>
+                            <div class="mt-2 text-end"><label class="btn btn-sm btn-outline-secondary"><i class="bi bi-folder2-open"></i> 上传文件<input type="file" id="fileInput" hidden accept=".json"></label></div>
+                        </div>
+                    </div>
+                    <hr>
+                    <button class="btn btn-primary w-100 py-2 fw-bold" onclick="handleConvert()"><i class="bi bi-play-circle-fill me-1"></i> 开始转换</button>
+                    <div id="errorMsg" class="alert alert-danger mt-2 p-2" style="display:none; font-size: 0.9rem;"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 右侧：NFA 预览 -->
+        <div class="col-lg-7">
+            <div class="card h-100">
+                <div class="card-header d-flex justify-content-between">
+                    <span><i class="bi bi-eye me-2"></i>原始 NFA 预览</span>
+                    <button class="btn btn-sm btn-outline-secondary" onclick="downloadSVG('nfaGraph', 'NFA')">下载 SVG</button>
+                </div>
+                <div class="graph-wrapper">
+                    <div id="nfaGraph" class="graph-container d-flex align-items-center justify-content-center text-muted"><small>点击“开始转换”后在此处预览</small></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 结果区域 -->
+    <div id="resultSection" style="display: none;">
+
+        <!-- Step 1: DFA 结果 -->
+        <div class="row mt-4">
+            <div class="col-12"><h5 class="text-primary border-start border-4 border-primary ps-2 mb-3">Step 1: 确定化结果 (DFA)</h5></div>
+            <div class="col-md-5">
+                <div class="card" style="height: 450px;">
+                    <div class="card-header">DFA 转换表</div>
+                    <div class="card-body p-0 table-responsive">
+                        <table class="table table-striped table-hover text-center align-middle mb-0" id="dfaTable">
+                            <thead class="table-light sticky-top"></thead><tbody></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-7">
+                <div class="card" style="height: 450px;">
+                    <div class="card-header d-flex justify-content-between">
+                        <span>DFA 状态图</span>
+                        <div class="btn-group btn-group-sm">
+                            <button class="btn btn-outline-secondary" onclick="downloadSVG('dfaGraph', 'DFA')">下载 SVG</button>
+                            <button class="btn btn-outline-secondary" onclick="downloadDOT('dfaGraph', 'dfa.dot')">下载 DOT</button>
+                        </div>
+                    </div>
+                    <div class="graph-wrapper"><div id="dfaGraph" class="graph-container"></div></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 子集法过程演示面板 -->
+        <div class="row mt-4">
+            <div class="col-12">
+                <div class="card border-info">
+                    <div class="card-header bg-info bg-opacity-10 d-flex justify-content-between align-items-center">
+                        <span class="text-info-emphasis fw-bold"><i class="bi bi-play-btn me-2"></i>子集法构建过程演示</span>
+                        <div class="btn-group">
+                            <button class="btn btn-sm btn-outline-primary" onclick="stepController.prev()"><i class="bi bi-chevron-left"></i> 上一步</button>
+                            <button class="btn btn-sm btn-primary" onclick="stepController.playPause()" id="btnPlayPause"><i class="bi bi-play-fill"></i> 自动播放</button>
+                            <button class="btn btn-sm btn-outline-primary" onclick="stepController.next()">下一步 <i class="bi bi-chevron-right"></i></button>
+                            <button class="btn btn-sm btn-outline-secondary" onclick="stepController.reset()">重置</button>
+                        </div>
+                    </div>
+                    <div class="card-body">
+                        <div class="row">
+                            <div class="col-md-6">
+                                <h6>动态构建表</h6>
+                                <div class="table-responsive" style="height: 250px; overflow-y: auto; border: 1px solid #eee;">
+                                    <table class="table table-sm table-bordered text-center mb-0" id="dynamicDfaTable">
+                                        <thead class="table-light sticky-top"></thead>
+                                        <tbody></tbody>
+                                    </table>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <h6>当前步骤推导详情</h6>
+                                <div class="p-3 bg-light rounded border" style="height: 250px; overflow-y: auto; font-family: monospace;">
+                                    <div id="stepDetailContent" class="text-muted">点击“下一步”开始演示...</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="mt-2">
+                            <div class="progress" style="height: 5px;">
+                                <div id="stepProgressBar" class="progress-bar" role="progressbar" style="width: 0%"></div>
+                            </div>
+                            <small class="text-muted" id="stepProgressText">进度: 0 / 0</small>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Step 2: Min-DFA 结果 -->
+        <div class="row mt-4">
+            <div class="col-12"><h5 class="text-success border-start border-4 border-success ps-2 mb-3">Step 2: 最小化结果 (Min-DFA)</h5></div>
+            <div class="col-md-12">
+                <div class="card">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <span class="text-success fw-bold"><i class="bi bi-check-circle-fill me-2"></i>最终化简结果</span>
+                        <button class="btn btn-success btn-sm" onclick="downloadSVG('minGraph', 'Min_DFA')"><i class="bi bi-download"></i> 下载最终图表</button>
+                    </div>
+                    <div class="card-body">
+                        <div class="row">
+                            <div class="col-md-5 border-end">
+                                <h6><i class="bi bi-list-nested me-2"></i>分割法详细日志</h6>
+                                <div id="minLog" style="height: 350px; overflow-y: auto; font-size: 0.9rem; padding-right: 10px;"></div>
+                            </div>
+                            <div class="col-md-7">
+                                <div id="minGraph" class="graph-container" style="height: 350px;"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Step 3: 词法分析模拟 (题目1扩展) -->
+        <div class="row mt-4 mb-5">
+            <div class="col-12"><h5 class="text-warning border-start border-4 border-warning ps-2 mb-3">Step 3: 词法分析模拟</h5></div>
+            <div class="col-md-4">
+                <div class="card h-100">
+                    <div class="card-header bg-warning bg-opacity-10">输入测试源码</div>
+                    <div class="card-body">
+                        <p class="small text-muted">输入一个字符串，验证它是否符合当前 Min-DFA 定义的词法规则。</p>
+                        <div class="input-group mb-3">
+                            <input type="text" id="simInput" class="form-control" placeholder="例如: int 或 123">
+                            <button class="btn btn-warning" onclick="simulator.run()">运行</button>
+                        </div>
+                        <div id="simStatus" class="alert alert-secondary py-2" style="display:none"></div>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-8">
+                <div class="card h-100">
+                    <div class="card-header bg-warning bg-opacity-10">模拟轨迹</div>
+                    <div class="card-body">
+                        <div id="simPath" class="mb-3" style="font-family: monospace; font-size: 1.1rem;"></div>
+                        <div class="text-muted small">
+                            <i class="bi bi-info-circle"></i> 运行后，上方的 Min-DFA 图中会高亮显示匹配路径。
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+    </div>
+</div>
+
+<!-- 核心库文件 -->
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script src="https://d3js.org/d3.v7.min.js"></script>
+<script src="https://unpkg.com/@hpcc-js/wasm@2.20.0/dist/index.min.js"></script>
+<script src="https://unpkg.com/d3-graphviz@5.6.0/build/d3-graphviz.js"></script>
+
+<script>
+    // ================= 全局变量与初始化 =================
+    const defaultTransitions = [
+        {from: "q0", input: "a", to: "q0"}, {from: "q0", input: "a", to: "q1"},
+        {from: "q0", input: "b", to: "q0"}, {from: "q1", input: "b", to: "q2"}
+    ];
+    let currentDOTs = {};
+    let currentMinDFA = null; // 保存 Min-DFA 数据供模拟器使用
+
+    window.onload = function() {
+        const tbody = document.getElementById('transitionBody');
+        if(tbody) {
+            tbody.innerHTML = '';
+            defaultTransitions.forEach(t => addTransitionRow(t.from, t.input, t.to));
+        }
+        updateJsonBoxFromForm();
+
+        const fileInput = document.getElementById('fileInput');
+        if (fileInput) {
+            fileInput.addEventListener('change', function(e) {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = function(e) {
+                    document.getElementById('jsonInput').value = e.target.result;
+                    const jsonTabBtn = document.getElementById('json-tab');
+                    if(jsonTabBtn) { const tab = new bootstrap.Tab(jsonTabBtn); tab.show(); }
+                };
+                reader.readAsText(file);
+            });
+        }
+    };
+
+    // ================= 预设加载 (题目1支持) =================
+    const presets = {
+        identifier: {
+            states: ["q0", "q1"],
+            alphabet: ["a","b","c","0","1"], // 简化演示
+            start_state: "q0",
+            accept_states: ["q1"],
+            transitions: [
+                {from: "q0", input: "a", to: "q1"}, {from: "q0", input: "b", to: "q1"}, {from: "q0", input: "c", to: "q1"},
+                {from: "q1", input: "a", to: "q1"}, {from: "q1", input: "b", to: "q1"}, {from: "q1", input: "c", to: "q1"},
+                {from: "q1", input: "0", to: "q1"}, {from: "q1", input: "1", to: "q1"}
+            ]
+        },
+        unsigned: {
+            states: ["q0", "q1"],
+            alphabet: ["0","1","2","3","4","5","6","7","8","9"],
+            start_state: "q0",
+            accept_states: ["q1"],
+            transitions: [
+                {from: "q0", input: "0", to: "q1"}, {from: "q0", input: "1", to: "q1"}, {from: "q0", input: "2", to: "q1"},
+                {from: "q1", input: "0", to: "q1"}, {from: "q1", input: "1", to: "q1"}, {from: "q1", input: "2", to: "q1"}
+            ]
+        },
+        operator: {
+            states: ["q0", "q1"],
+            alphabet: ["+","-","*","/"],
+            start_state: "q0",
+            accept_states: ["q1"],
+            transitions: [
+                {from: "q0", input: "+", to: "q1"}, {from: "q0", input: "-", to: "q1"},
+                {from: "q0", input: "*", to: "q1"}, {from: "q0", input: "/", to: "q1"}
+            ]
+        }
+    };
+
+    function loadPreset(type) {
+        const data = presets[type];
+        if(!data) return;
+
+        // 填充表单
+        document.getElementById('inputStates').value = data.states.join(', ');
+        document.getElementById('inputAlphabet').value = data.alphabet.join(', ');
+        document.getElementById('inputStart').value = data.start_state;
+        document.getElementById('inputAccept').value = data.accept_states.join(', ');
+
+        const tbody = document.getElementById('transitionBody');
+        tbody.innerHTML = '';
+        data.transitions.forEach(t => addTransitionRow(t.from, t.input, t.to));
+
+        updateJsonBoxFromForm();
+        alert("预设已加载！请点击“开始转换”生成 DFA。");
+    }
+
+    // ================= 交互优化 =================
+    function bindPlaceholderLogic(inputElement) {
+        inputElement.setAttribute('data-placeholder', inputElement.placeholder);
+        inputElement.addEventListener('focus', function() { this.placeholder = ''; });
+        inputElement.addEventListener('blur', function() { this.placeholder = this.getAttribute('data-placeholder'); });
+    }
+
+    function addTransitionRow(from='', input='', to='') {
+        const tbody = document.getElementById('transitionBody');
+        const tr = document.createElement('tr');
+        tr.className = 'transition-row';
+
+        const createInput = (cls, val, ph) => {
+            const td = document.createElement('td');
+            const inp = document.createElement('input');
+            inp.type = "text"; inp.className = `form-control form-control-sm ${cls}`;
+            inp.value = val; inp.placeholder = ph;
+            bindPlaceholderLogic(inp);
+            td.appendChild(inp);
+            return td;
+        };
+
+        tr.appendChild(createInput("from-state", from, "q0"));
+        tr.appendChild(createInput("input-char", input, "ε"));
+        tr.appendChild(createInput("to-state", to, "q1"));
+
+        const tdDel = document.createElement('td');
+        tdDel.className = "align-middle text-center";
+        tdDel.innerHTML = '<i class="bi bi-x-circle text-danger" style="cursor:pointer"></i>';
+        tdDel.querySelector('i').onclick = function() { tr.remove(); };
+        tr.appendChild(tdDel);
+
+        tbody.appendChild(tr);
+    }
+
+    function getFormData() {
+        const states = document.getElementById('inputStates').value.split(/[,，]/).map(s => s.trim()).filter(s=>s);
+        const alphabet = document.getElementById('inputAlphabet').value.split(/[,，]/).map(s => s.trim()).filter(s=>s);
+        const start = document.getElementById('inputStart').value.trim();
+        const accept = document.getElementById('inputAccept').value.split(/[,，]/).map(s => s.trim()).filter(s=>s);
+        const transitions = [];
+        document.querySelectorAll('#transitionBody tr').forEach(tr => {
+            const f = tr.querySelector('.from-state').value.trim();
+            const i = tr.querySelector('.input-char').value.trim();
+            const t = tr.querySelector('.to-state').value.trim();
+            if(f && t) transitions.push({ from: f, input: i, to: t });
+        });
+        return { states, alphabet, transitions, start_state: start, accept_states: accept };
+    }
+
+    const jsonTab = document.getElementById('json-tab');
+    if(jsonTab) {
+        jsonTab.addEventListener('shown.bs.tab', updateJsonBoxFromForm);
+    }
+
+    function updateJsonBoxFromForm() {
+        const jsonBox = document.getElementById('jsonInput');
+        if(jsonBox) jsonBox.value = JSON.stringify(getFormData(), null, 2);
+    }
+
+    // ================= 核心转换逻辑 =================
+    function handleConvert() {
+        const wizardTab = document.getElementById('wizard-tab');
+        const isWizard = wizardTab && wizardTab.classList.contains('active');
+        let payloadJsonStr = isWizard ? JSON.stringify(getFormData()) : document.getElementById('jsonInput').value;
+
+        try {
+            if (!payloadJsonStr.trim()) throw new Error("输入内容为空");
+            const obj = JSON.parse(payloadJsonStr);
+            if(!obj.start_state) throw new Error("缺少 start_state 字段");
+        } catch(e) {
+            alert("JSON 格式错误: " + e.message);
+            return;
+        }
+
+        const loading = document.getElementById('loadingOverlay');
+        const errorDiv = document.getElementById('errorMsg');
+        loading.style.display = 'flex';
+        errorDiv.style.display = 'none';
+
+        fetch('/process', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ manualInput: payloadJsonStr })
+        })
+        .then(res => res.json())
+        .then(data => {
+            loading.style.display = 'none';
+            if(data.error) {
+                errorDiv.innerText = "后端错误: " + data.error;
+                errorDiv.style.display = 'block';
+                return;
+            }
+
+            currentDOTs = { nfaGraph: data.nfa_dot, dfaGraph: data.dfa_dot, minGraph: data.min_dot };
+            currentMinDFA = data.min_dfa_data; // 保存 Min-DFA 数据
+
+            document.getElementById('resultSection').style.display = 'block';
+
+            renderGraph("#nfaGraph", data.nfa_dot);
+            renderGraph("#dfaGraph", data.dfa_dot);
+            renderGraph("#minGraph", data.min_dot);
+
+            renderDfaTable(data.dfa_log, data.alphabet);
+            renderMinLog(data.min_log);
+
+            if (data.dfa_steps) {
+                stepController.init(data.dfa_steps, data.alphabet);
+            }
+
+            setTimeout(() => document.getElementById('resultSection').scrollIntoView({behavior: 'smooth'}), 300);
+        })
+        .catch(err => {
+            loading.style.display = 'none';
+            errorDiv.innerText = "请求失败: " + err;
+            errorDiv.style.display = 'block';
+        });
+    }
+
+    // ================= 渲染与下载 =================
+    function renderGraph(selector, dotData) {
+        d3.select(selector).selectAll("*").remove();
+        const container = d3.select(selector);
+        container.graphviz({ useWorker: false })
+            .width("100%")
+            .height("100%")
+            .fit(true)
+            .zoom(true)
+            .renderDot(dotData)
+            .on("end", function() {
+                const svg = container.select("svg");
+                if (!svg.empty()) { svg.attr("width", "100%").attr("height", "100%"); }
+            });
+    }
+
+    function renderDfaTable(logs, alphabet) {
+        const thead = document.querySelector('#dfaTable thead');
+        const tbody = document.querySelector('#dfaTable tbody');
+        thead.innerHTML = `<tr><th>状态名</th><th>NFA 子集</th>${alphabet.map(c => `<th>${c}</th>`).join('')}</tr>`;
+        tbody.innerHTML = logs.map(row => {
+            const setStr = `{ ${row.set.join(', ')} }`;
+            const moves = alphabet.map(c => `<td>${row.moves[c] || '<span class="text-muted">∅</span>'}</td>`).join('');
+            return `<tr><td class="fw-bold text-primary">${row.state}</td><td class="small text-muted">${setStr}</td>${moves}</tr>`;
+        }).join('');
+    }
+
+    function renderMinLog(logs) {
+        const div = document.getElementById('minLog');
+        if (!logs || logs.length === 0) {
+            div.innerHTML = '<div class="text-muted">无分割步骤（已经是最小化状态）</div>';
+            return;
+        }
+        div.innerHTML = logs.map(step => {
+            const groupsHtml = step.partitions.map(g => `<span class="log-group">{${g.join(',')}}</span>`).join(' ');
+            let detailsHtml = '';
+            if (step.details && step.details.length > 0) {
+                detailsHtml = step.details.map(d => `<div class="log-detail"><i class="bi bi-scissors me-1"></i>${d}</div>`).join('');
+            } else if (step.step > 1) {
+                detailsHtml = '<div class="text-muted small mt-1">无进一步分割，算法结束。</div>';
+            }
+            return `<div class="log-step"><div class="fw-bold text-dark">Step ${step.step}</div><div class="mt-1">当前划分: ${groupsHtml}</div>${detailsHtml}</div>`;
+        }).join('');
+    }
+
+    function downloadSVG(divId, filename) {
+        const container = document.getElementById(divId);
+        let svg = container.getElementsByTagName('svg')[0];
+        if (!svg) svg = d3.select('#' + divId + ' svg').node();
+        if (!svg) { alert("图表尚未渲染完成"); return; }
+        const clone = svg.cloneNode(true);
+        clone.setAttribute('width', '800px'); clone.setAttribute('height', '600px'); clone.style.backgroundColor = "#ffffff";
+        const serializer = new XMLSerializer();
+        let source = serializer.serializeToString(clone);
+        if(!source.match(/^<svg[^>]+xmlns="http\:\/\/www\.w3\.org\/2000\/svg"/)){ source = source.replace(/^<svg/, '<svg xmlns="http://www.w3.org/2000/svg"'); }
+        if(!source.match(/^<svg[^>]+xmlns:xlink/)){ source = source.replace(/^<svg/, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"'); }
+        source = '<?xml version="1.0" standalone="no"?>\r\n' + source;
+        const blob = new Blob([source], {type: "image/svg+xml;charset=utf-8"});
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = filename + ".svg";
+        document.body.appendChild(a); a.click();
+        window.URL.revokeObjectURL(url);
+    }
+
+    function downloadDOT(graphId, filename) {
+        const content = currentDOTs[graphId];
+        if (!content) return alert("无数据");
+        const blob = new Blob([content], { type: 'text/plain' });
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = filename;
+        document.body.appendChild(a); a.click();
+        window.URL.revokeObjectURL(url);
+    }
+
+    // ================= 子集法步进演示控制器 =================
+    const stepController = {
+        steps: [], currentStep: -1, alphabet: [], timer: null,
+        init: function(steps, alphabet) {
+            this.steps = steps; this.alphabet = alphabet; this.currentStep = -1;
+            this.stop(); this.renderTableHead(); this.updateUI();
+        },
+        renderTableHead: function() {
+            const thead = document.querySelector('#dynamicDfaTable thead');
+            thead.innerHTML = `<tr><th>状态</th><th>NFA子集</th>${this.alphabet.map(c => `<th>${c}</th>`).join('')}</tr>`;
+            document.querySelector('#dynamicDfaTable tbody').innerHTML = '';
+        },
+        next: function() {
+            if (this.currentStep < this.steps.length - 1) { this.currentStep++; this.performStep(this.steps[this.currentStep]); this.updateUI(); } else { this.stop(); }
+        },
+        prev: function() {
+            if (this.currentStep >= 0) { this.currentStep--; this.rebuildTo(this.currentStep); this.updateUI(); }
+        },
+        rebuildTo: function(targetIndex) {
+            document.querySelector('#dynamicDfaTable tbody').innerHTML = '';
+            d3.select("#nfaGraph").selectAll("ellipse").attr("fill", "white").attr("stroke", "black");
+            if (targetIndex === -1) { document.getElementById('stepDetailContent').innerHTML = '点击“下一步”开始演示...'; return; }
+            for (let i = 0; i <= targetIndex; i++) { this.performStep(this.steps[i]); }
+        },
+        performStep: function(step) {
+            const tbody = document.querySelector('#dynamicDfaTable tbody');
+            let row = document.getElementById(`dyn-row-${step.current_state}`);
+            if (!row) {
+                row = document.createElement('tr'); row.id = `dyn-row-${step.current_state}`;
+                const setStr = `{${step.current_set.join(',')}}`;
+                let cells = `<td><span class="badge bg-primary">${step.current_state}</span></td><td class="small text-muted">${setStr}</td>`;
+                this.alphabet.forEach(c => cells += `<td id="dyn-cell-${step.current_state}-${c}"></td>`);
+                row.innerHTML = cells; tbody.appendChild(row);
+            }
+            const cell = document.getElementById(`dyn-cell-${step.current_state}-${step.input_char}`);
+            if (cell) {
+                const target = step.target_state === "∅" ? '<span class="text-muted">∅</span>' : `<strong>${step.target_state}</strong>`;
+                cell.innerHTML = target; cell.style.backgroundColor = "#fff3cd";
+                setTimeout(() => cell.style.backgroundColor = "", 1000);
+            }
+            const detailDiv = document.getElementById('stepDetailContent');
+            const isNewHtml = step.is_new_state ? `<span class="badge bg-success ms-2">发现新状态!</span>` : '';
+            const html = `
+                <div class="mb-2"><strong>当前处理:</strong> 状态 ${step.current_state} = {${step.current_set.join(', ')}}</div>
+                <div class="mb-2"><strong>输入字符:</strong> <span class="badge bg-secondary">${step.input_char}</span></div>
+                <hr class="my-2">
+                <div class="mb-1"><strong>1. Move运算:</strong></div>
+                <div class="ps-3 text-primary">move({${step.current_set}}, '${step.input_char}') = {${step.move_result.join(', ')}}</div>
+                <div class="mb-1 mt-2"><strong>2. ε-Closure运算:</strong></div>
+                <div class="ps-3 text-danger">closure({${step.move_result}}) = {${step.closure_result.join(', ')}}</div>
+                <hr class="my-2">
+                <div class="mb-1"><strong>3. 结果:</strong></div>
+                <div class="ps-3">目标状态: <strong>${step.target_state}</strong> ${isNewHtml}</div>
+            `;
+            detailDiv.innerHTML = html; detailDiv.scrollTop = 0;
+            d3.select("#nfaGraph").selectAll("ellipse").transition().duration(200).attr("fill", "white").attr("stroke", "black").attr("stroke-width", "1");
+            step.current_set.forEach(nodeName => {
+                d3.select("#nfaGraph").selectAll("g.node").filter(function(d) { return d.key === nodeName })
+                    .select("ellipse").transition().duration(200).attr("fill", "#ffebee").attr("stroke", "#d32f2f").attr("stroke-width", "3");
+            });
+        },
+        playPause: function() {
+            if (this.timer) { this.stop(); } else {
+                const btn = document.getElementById('btnPlayPause');
+                btn.innerHTML = '<i class="bi bi-pause-fill"></i> 暂停'; btn.classList.replace('btn-primary', 'btn-warning');
+                this.timer = setInterval(() => { if (this.currentStep < this.steps.length - 1) { this.next(); } else { this.stop(); } }, 1000);
+            }
+        },
+        stop: function() {
+            if (this.timer) { clearInterval(this.timer); this.timer = null; }
+            const btn = document.getElementById('btnPlayPause');
+            btn.innerHTML = '<i class="bi bi-play-fill"></i> 自动播放'; btn.classList.replace('btn-warning', 'btn-primary');
+        },
+        reset: function() { this.stop(); this.currentStep = -1; this.rebuildTo(-1); this.updateUI(); },
+        updateUI: function() {
+            const progress = this.steps.length > 0 ? ((this.currentStep + 1) / this.steps.length) * 100 : 0;
+            document.getElementById('stepProgressBar').style.width = `${progress}%`;
+            document.getElementById('stepProgressText').innerText = `进度: ${this.currentStep + 1} / ${this.steps.length}`;
+        }
+    };
+
+    // ================= 词法分析模拟器 (题目1扩展) =================
+    const simulator = {
+        run: function() {
+            const input = document.getElementById('simInput').value;
+            const statusDiv = document.getElementById('simStatus');
+            const pathDiv = document.getElementById('simPath');
+
+            if (!currentMinDFA) { alert("请先生成 DFA！"); return; }
+            if (!input) { alert("请输入测试字符串！"); return; }
+
+            let currentState = currentMinDFA.start_state;
+            let pathHtml = `<span class="badge bg-primary">${currentState}</span>`;
+            let isError = false;
+            let errorIndex = -1;
+
+            // 重置图表高亮
+            d3.select("#minGraph").selectAll("ellipse").attr("fill", "white").attr("stroke", "black");
+            d3.select("#minGraph").selectAll("g.node").filter(d => d.key === currentState)
+                .select("ellipse").attr("fill", "#fff3cd").attr("stroke", "#ffc107");
+
+            for (let i = 0; i < input.length; i++) {
+                const char = input[i];
+                const transitions = currentMinDFA.transitions[currentState];
+
+                if (transitions && transitions[char]) {
+                    const nextState = transitions[char];
+                    pathHtml += ` <i class="bi bi-arrow-right text-muted"></i> <span class="sim-char active">${char}</span> <i class="bi bi-arrow-right text-muted"></i> <span class="badge bg-primary">${nextState}</span>`;
+
+                    // 高亮路径节点
+                    d3.select("#minGraph").selectAll("g.node").filter(d => d.key === nextState)
+                        .select("ellipse").transition().delay(i*500).attr("fill", "#fff3cd").attr("stroke", "#ffc107");
+
+                    currentState = nextState;
+                } else {
+                    isError = true;
+                    errorIndex = i;
+                    pathHtml += ` <i class="bi bi-arrow-right text-danger"></i> <span class="sim-char error">${char}</span> <span class="text-danger fw-bold">(Error)</span>`;
+                    break;
+                }
+            }
+
+            pathDiv.innerHTML = pathHtml;
+            statusDiv.style.display = 'block';
+
+            if (isError) {
+                statusDiv.className = "alert alert-danger";
+                statusDiv.innerHTML = `<strong><i class="bi bi-x-circle"></i> 词法错误</strong>：在第 ${errorIndex + 1} 个字符 '${input[errorIndex]}' 处无法匹配。`;
+            } else if (currentMinDFA.accept_states.includes(currentState)) {
+                statusDiv.className = "alert alert-success";
+                statusDiv.innerHTML = `<strong><i class="bi bi-check-circle"></i> 识别成功</strong>：字符串 "${input}" 是合法的单词 (Token)。`;
+                // 最终状态高亮为绿色
+                d3.select("#minGraph").selectAll("g.node").filter(d => d.key === currentState)
+                    .select("ellipse").attr("fill", "#d1e7dd").attr("stroke", "#198754");
+            } else {
+                statusDiv.className = "alert alert-warning";
+                statusDiv.innerHTML = `<strong><i class="bi bi-exclamation-circle"></i> 识别失败</strong>：字符串结束，但未到达终止状态。`;
+            }
+        }
+    };
+</script>
+</body>
+</html>
